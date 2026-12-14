@@ -1,4 +1,4 @@
-# StoryHunter Studio — v4
+# StoryHunter Studio — v5
 A local-first web application for human editors and AI agents. Includes a responsive dark dashboard, source discovery, SQLite story library, background jobs, research and writing agents, editable scene scripts, approval gates and narrated MP4 exports.
 
 ## Run on macOS / Linux
@@ -90,3 +90,31 @@ Models and external executables are installed separately, not committed to this 
 - GET /api/stories/ID/package: approved production ZIP.
 - /api/state returns settings.role (editor/agent), editorial checks and momentum where available.
 Set STORYHUNTER_AGENT_TOKEN if you need a stable agent credential. If unset, a separate random token is printed on start. Source observations and new columns migrate on startup; back up instance/ before upgrading.
+
+
+## v5: MoneyPrinterTurbo Visual Studio
+Pins MIT-licensed MoneyPrinterTurbo as a Git submodule (not a copied fork), with an isolated local worker and one StoryHunter UI. Upstream: https://github.com/harry0703/MoneyPrinterTurbo/tree/7f2ab08431a6c2c867852418a40554f37c1830f5. License retained in the submodule; upstream repository unchanged.
+
+### Setup (macOS/Linux)
+Use Python 3.11, Git, FFmpeg with libass, fonts and the existing StoryHunter environment. Separate environments avoid MoviePy/Pillow dependency conflicts.
+```sh
+git pull origin main
+bash scripts/setup_mpt.sh
+source .venv/bin/activate
+export STORYHUNTER_PEXELS_KEY='your-key'   # or STORYHUNTER_PIXABAY_KEY
+export OPENAI_API_KEY='your-key'           # optional vision review; research also uses it
+python app.py
+```
+Pexels/Pixabay stock APIs require credentials and compliance with quotas and media terms. Local Kokoro/eSpeak has no per-character TTS fee. Vision requests can incur charges. Paid video-generation providers and upstream cross-posting are disabled in this integration. Stock montage is not AI-generated footage. Windows users can use WSL.
+
+### Workflow
+Save a script with short stock search terms for each scene. Select provider and confirm external use, then render and review. The engine uses the existing script, ordered search terms and local narration; StoryHunter overlays timed captions. Ordered terms do not guarantee exact scene alignment. The visual editor examines up to eight actual rendered frames, not full motion or audio. Apply suggested visual terms and rerender if needed. An editor reviews facts, rights, visuals/audio and approves the saved draft before delivering the exact preview, without rerender. Mechanical defects block delivery; other warnings require explicit human override. Download the MP4 or ZIP including storyboard, subtitles, visual report and stock search manifest. Inspect upstream task records for clip-level rights. Old preview files remain on disk after edits; manage storage manually.
+
+### Agent API
+- GET /api/stories/ID/storyboard
+- POST /api/stories/ID/cinema: {"source":"pexels","vision":true,"confirmed":true,"revision":CURRENT_REVISION}
+- GET /api/stories/ID/cinema/PREVIEW_ID/video: private current-revision preview.
+- POST /api/stories/ID/cinema/PREVIEW_ID/apply-suggestions: {"confirmed":true,"revision":CURRENT_REVISION}
+- POST /api/stories/ID/cinema/PREVIEW_ID/deliver: editor only, {"confirmed":true,"revision":CURRENT_REVISION,"override":false}
+- GET /api/state: current preview and review. Agent can repeat render and revisions with explicit authorization, but not deliver.
+Not an autonomous publisher or continuous video-understanding engine. Live provider access, upstream install and vision API require real credentials and end-to-end testing.

@@ -6,3 +6,5 @@ instance/
 output/
 *.sqlite3
 .DS_Store
+
+.venv-mpt/

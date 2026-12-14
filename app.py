@@ -10,6 +10,7 @@ from voices import catalogue, validate_voice, synthesize, DEFAULT_VOICE
 import io, tempfile, zipfile
 from flask import g
 from editorial import preferences, STYLES, LANGUAGES, engagement, momentum, local_review
+from cinema import settings as cinema_settings, render_stock, inspect_video, storyboard, SOURCES as STOCK_SOURCES
 VOICE_PREVIEW_LOCK = threading.Lock()
 
 ROOT = Path(__file__).resolve().parent
@@ -39,6 +40,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT, story_id TEXT, status TEXT, detail TEXT, created REAL, updated REAL);""")
         c.executescript("""CREATE TABLE IF NOT EXISTS observations(story_id TEXT NOT NULL, observed REAL NOT NULL, metrics TEXT NOT NULL, PRIMARY KEY(story_id,observed));
         CREATE INDEX IF NOT EXISTS observations_latest ON observations(story_id,observed DESC);""")
+        c.execute("CREATE TABLE IF NOT EXISTS cinema_previews(id TEXT PRIMARY KEY, story_id TEXT NOT NULL, revision INTEGER NOT NULL, file TEXT NOT NULL, source TEXT NOT NULL, review TEXT NOT NULL, created REAL NOT NULL)")
+        c.execute("CREATE INDEX IF NOT EXISTS cinema_story_revision ON cinema_previews(story_id,revision,created DESC)")
         columns={r['name'] for r in c.execute('PRAGMA table_info(stories)')}
         if 'review' not in columns:c.execute("ALTER TABLE stories ADD COLUMN review TEXT NOT NULL DEFAULT ''")
         c.execute("UPDATE jobs SET status='failed',detail='Interrupted by restart' WHERE status IN ('queued','running')")
@@ -218,6 +221,80 @@ def batch_pipeline(options,count,scan):
     if failed and not successes:raise ValueError('No selected stories completed; inspect server logs and API settings')
     return f'{successes} drafts completed; {failed} failed. No automatic approval or publication.'
 
+def create_cinema_preview(sid,source,vision,revision):
+    s=get_story(sid)
+    if s['revision']!=revision or not s['draft']:raise ValueError('Saved draft changed; refresh and retry')
+    ident=uuid.uuid4().hex
+    output=DATA/('cinema-'+ident+'.mp4')
+    try:
+        plan,expected=render_stock(s['draft'],output,source,DATA)
+        review=inspect_video(output,plan,expected,vision)
+        with conn() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row=c.execute('SELECT revision FROM stories WHERE id=?',(sid,)).fetchone()
+            if not row or row['revision']!=revision:raise ValueError('Draft changed during preview')
+            c.execute('INSERT INTO cinema_previews VALUES(?,?,?,?,?,?,?)',(ident,sid,revision,output.name,source,json.dumps(review),time.time()))
+        return 'Preview rendered and '+('sampled frames reviewed' if vision else 'mechanically checked')+'. No publication.'
+    except Exception:
+        for suffix in ('.mp4','.srt','.png','.materials.json','.storyboard.json'):output.with_suffix(suffix).unlink(missing_ok=True)
+        raise
+
+def get_preview(sid,ident):
+    with conn() as c:
+        row=c.execute('SELECT p.* FROM cinema_previews p JOIN stories s ON s.id=p.story_id AND s.revision=p.revision WHERE p.id=? AND p.story_id=?',(ident,sid)).fetchone()
+    if not row:abort(404)
+    return row
+
+@app.get('/api/stories/<sid>/storyboard')
+def api_storyboard(sid):
+    s=get_story(sid)
+    if not s['draft']:raise ValueError('Create a draft first')
+    return jsonify(storyboard=storyboard(s['draft']),revision=s['revision'])
+
+@app.post('/api/stories/<sid>/cinema')
+def api_cinema(sid):
+    s=get_story(sid);d=request.get_json()
+    source=d.get('source');vision=d.get('vision',True)
+    if source not in STOCK_SOURCES or type(vision)!=bool or d.get('confirmed') is not True:raise ValueError('Choose stock provider and confirm external use')
+    if not s['draft'] or d.get('revision')!=s['revision']:raise ValueError('Save current draft first')
+    cfg=cinema_settings()
+    if not cfg['installed'] or not cfg['sources'][source]:raise ValueError('Stock engine or key not configured')
+    if vision and not cfg['vision']:raise ValueError('Configure vision key or choose mechanical review')
+    return jsonify(job_id=enqueue('Visual production',sid,create_cinema_preview,sid,source,vision,s['revision'])),202
+
+@app.get('/api/stories/<sid>/cinema/<ident>/video')
+def cinema_video(sid,ident):
+    row=get_preview(sid,ident)
+    path=DATA/Path(row['file']).name
+    if not path.is_file():abort(404)
+    return send_file(path,mimetype='video/mp4',conditional=True)
+
+@app.post('/api/stories/<sid>/cinema/<ident>/apply-suggestions')
+def cinema_suggestions(sid,ident):
+    row=get_preview(sid,ident);s=get_story(sid);d=request.get_json()
+    if d.get('confirmed') is not True or d.get('revision')!=s['revision'] or row['revision']!=s['revision']:raise ValueError('Confirm revision and visual-only changes')
+    changes=json.loads(row['review']).get('suggested_terms',[])
+    if not changes:raise ValueError('No visual changes suggested')
+    draft=s['draft']
+    for item in changes:draft['scenes'][item['scene']-1]['search_term']=item['search_term']
+    validate_scenes(draft)
+    with conn() as c:
+        if not c.execute("UPDATE stories SET draft=?,review='',approved=0,video='',revision=revision+1,updated=? WHERE id=? AND revision=?",(json.dumps(draft),time.time(),sid,s['revision'])).rowcount:return jsonify(error='Story changed'),409
+    return jsonify(saved=True,note='Visual terms updated; rerender.')
+
+@app.post('/api/stories/<sid>/cinema/<ident>/deliver')
+def cinema_deliver(sid,ident):
+    if g.role!='editor':abort(403)
+    row=get_preview(sid,ident);s=get_story(sid);d=request.get_json()
+    review=json.loads(row['review'])
+    if d.get('confirmed') is not True or d.get('revision')!=s['revision'] or row['revision']!=s['revision'] or not s['approved']:raise ValueError('Human approval of exact draft and preview required')
+    if review.get('mechanical_issues'):raise ValueError('Mechanical defects must be fixed before delivery')
+    if review.get('decision')!='pass' and d.get('override') is not True:raise ValueError('Revise or explicitly override after human inspection')
+    if not (DATA/Path(row['file']).name).is_file():abort(404)
+    with conn() as c:
+        if not c.execute('UPDATE stories SET video=?,updated=? WHERE id=? AND revision=? AND approved=1',(row['file'],time.time(),sid,s['revision'])).rowcount:return jsonify(error='Story changed'),409
+    return jsonify(delivered=True)
+
 def enqueue(kind,sid,fn,*args):
     jid=uuid.uuid4().hex
     with conn() as c:
@@ -271,10 +348,13 @@ def state():
     with conn() as c:
         stories=[story(r) for r in c.execute('SELECT * FROM stories ORDER BY updated DESC')]
         for s in stories:
+            preview=c.execute('SELECT id,source,review,created FROM cinema_previews WHERE story_id=? AND revision=? ORDER BY created DESC LIMIT 1',(s['id'],s['revision'])).fetchone()
+            s['cinema']=dict(preview) if preview else None
+            if preview:s['cinema']['review']=json.loads(preview['review'])
             rows=c.execute('SELECT observed,metrics FROM observations WHERE story_id=? ORDER BY observed DESC LIMIT 2',(s['id'],)).fetchall()
             s['momentum']=momentum(json.loads(rows[0]['metrics']),json.loads(rows[1]['metrics']),rows[0]['observed']-rows[1]['observed']) if len(rows)==2 else None
         jobs=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 60')]
-    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe')),'voices':catalogue(),'role':g.role})
+    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe')),'voices':catalogue(),'role':g.role,'cinema':cinema_settings()})
 
 @app.get('/api/voices')
 def voice_list(): return jsonify(voices=catalogue())
@@ -398,12 +478,15 @@ def package(sid):
     f=tempfile.SpooledTemporaryFile(max_size=8*1024*1024,mode='w+b')
     with zipfile.ZipFile(f,'w',compression=zipfile.ZIP_DEFLATED) as z:
         z.write(mp4,'video.mp4')
-        for suffix,name in [('.srt','captions.srt'),('.png','cover.png')]:
+        for suffix,name in [('.srt','captions.srt'),('.png','cover.png'),('.materials.json','materials.json'),('.storyboard.json','storyboard.json')]:
             side=mp4.with_suffix(suffix)
             if side.is_file():z.write(side,name)
         z.writestr('story.json',json.dumps(s['draft'],ensure_ascii=False,indent=2))
         z.writestr('research.txt',s['research'])
         z.writestr('review.json',json.dumps(s['review'],ensure_ascii=False,indent=2))
+        with conn() as c:
+            visual=c.execute('SELECT review FROM cinema_previews WHERE file=? AND story_id=? AND revision=?',(row['video'],sid,s['revision'])).fetchone()
+        if visual:z.writestr('visual-review.json',visual['review'])
     f.seek(0)
     response=send_file(f,mimetype='application/zip',as_attachment=True,download_name='storyhunter-package.zip')
     return response
