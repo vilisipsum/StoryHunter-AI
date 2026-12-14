@@ -2,10 +2,12 @@
 import shutil,subprocess,tempfile,textwrap
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+from voices import DEFAULT_VOICE, validate_voice, synthesize
 
 def validate_scenes(doc):
     if not isinstance(doc,dict) or doc.get('status') not in ('FICTION','VERIFIED','REPORTED'): raise ValueError('Choose FICTION, VERIFIED, or REPORTED')
     if not isinstance(doc.get('title'),str) or not 1<=len(doc['title'].strip())<=160: raise ValueError('Title required (max 160 characters)')
+    validate_voice(doc.get('voice',DEFAULT_VOICE),doc.get('speed',1.0))
     scenes=doc.get('scenes')
     if not isinstance(scenes,list) or not 1<=len(scenes)<=15: raise ValueError('Provide 1–15 scenes')
     for s in scenes:
@@ -32,7 +34,7 @@ def wrap(draw,txt,f,width):
 
 def render_video(doc,output):
     scenes=validate_scenes(doc)
-    if not all(shutil.which(x) for x in ('ffmpeg','ffprobe','espeak')): raise ValueError('Install FFmpeg, ffprobe and eSpeak first')
+    if not all(shutil.which(x) for x in ('ffmpeg','ffprobe')): raise ValueError('Install FFmpeg and ffprobe first')
     with tempfile.TemporaryDirectory() as directory:
         tmp=Path(directory); parts=[]
         for i,s in enumerate(scenes):
@@ -51,7 +53,7 @@ def render_video(doc,output):
             d.rectangle((42,1232,678,1238),fill='#334155'); d.rectangle((42,1232,42+int(636*(i+1)/len(scenes)),1238),fill=c)
             png=tmp/f'{i}.png'; wav=tmp/f'{i}.wav'; mp4=tmp/f'{i}.mp4'
             im.save(png)
-            run(['espeak','-v','en-us','-s','155','-w',wav,s['narration']])
+            synthesize(s['narration'],wav,doc.get('voice',DEFAULT_VOICE),doc.get('speed',1.0))
             duration=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(wav)],timeout=30))+0.5
             run(['ffmpeg','-y','-loop','1','-framerate','24','-i',png,'-i',wav,'-af','apad','-t',str(duration),'-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','1',mp4])
             parts.append(mp4)

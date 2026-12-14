@@ -6,6 +6,9 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 from flask import Flask, request, jsonify, render_template, send_file, abort
 from video import render_video, validate_scenes
+from voices import catalogue, validate_voice, synthesize, DEFAULT_VOICE
+import io, tempfile
+VOICE_PREVIEW_LOCK = threading.Lock()
 
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__)
@@ -180,7 +183,28 @@ def state():
     with conn() as c:
         stories=[story(r) for r in c.execute('SELECT * FROM stories ORDER BY updated DESC')]
         jobs=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 60')]
-    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe','espeak'))})
+    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe')),'voices':catalogue()})
+
+@app.get('/api/voices')
+def voice_list(): return jsonify(voices=catalogue())
+
+@app.post('/api/voices/preview')
+def voice_preview():
+    d=request.get_json()
+    voice,speed=validate_voice(d.get('voice',DEFAULT_VOICE),d.get('speed',1.0))
+    narration=d.get('text','The first clue was hiding in plain sight. Nobody knew what would happen next.')
+    if not isinstance(narration,str) or not 1<=len(narration.strip())<=250:
+        raise ValueError('Preview text must be 1–250 characters')
+    if not VOICE_PREVIEW_LOCK.acquire(blocking=False):
+        return jsonify(error='Another preview is running; try again after it finishes.'),429
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            out=Path(folder)/'preview.wav'
+            synthesize(narration,out,voice,speed)
+            audio=io.BytesIO(out.read_bytes())
+        return send_file(audio,mimetype='audio/wav',download_name='voice-preview.wav',max_age=0)
+    finally:
+        VOICE_PREVIEW_LOCK.release()
 
 @app.post('/api/discover')
 def discovery():

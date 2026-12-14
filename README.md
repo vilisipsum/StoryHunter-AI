@@ -44,3 +44,31 @@ Background jobs run in one server process; interrupted jobs fail on restart. Out
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+
+## Free narration: Voice Studio (v3.1)
+The existing eSpeak engine is free and local. For natural neural narration, install the optional Kokoro-82M dependency inside the same virtual environment:
+
+```sh
+# macOS: Homebrew eSpeak NG (needed for some phonemizers)
+brew install espeak-ng
+# Ubuntu: sudo apt-get install espeak-ng
+source .venv/bin/activate
+pip install -r requirements-voices.txt
+python app.py
+```
+
+Use Python 3.11 or 3.12 for broad dependency compatibility. The first Kokoro synthesis downloads model and voice assets from Hugging Face; storage, CPU and network resources are your own. No paid TTS API or API key. Once assets and language dependencies are cached, synthesis runs locally. If English phonemization requests a spaCy model, follow the Kokoro installation instructions. Neural voice package availability is not proof that model assets are cached or that phonemization works on a given machine.
+
+In Story studio, select a narrator, set 0.70–1.30x speed, enter preview text and generate a WAV preview. Save the draft, review and approve it, then render a video using the saved voice and speed. Existing drafts use eSpeak US until changed. No silent voice substitution on failures. Hindi voices can synthesize Devanagari text; the current graphic renderer has not been validated for Devanagari captions or Hinglish pronunciation. Use English captions for now.
+
+### Agent voice API
+- GET /api/voices — voice IDs, engines, language and local package availability.
+- POST /api/voices/preview — JSON {"voice":"kokoro:am_adam","speed":0.9,"text":"The story begins at midnight."}; returns audio/wav.
+- PUT /api/stories/ID/draft — include voice and speed in the complete draft, with the current revision, then obtain human approval and render as before.
+
+### Third-party licenses
+- Kokoro model and voice weights: https://huggingface.co/hexgrad/Kokoro-82M (Apache-2.0); voice catalogue https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md.
+- Kokoro Python code: https://github.com/hexgrad/kokoro. See upstream licenses for code and transitive dependencies.
+- eSpeak NG: https://github.com/espeak-ng/espeak-ng (GPL-3.0-or-later).
+Models and external executables are installed separately, not committed to this repository. Retain notices if redistributing dependencies or weights. Review source-story and platform rights separately from TTS licensing.
