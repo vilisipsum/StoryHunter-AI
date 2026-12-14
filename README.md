@@ -1,41 +1,46 @@
-# StoryHunter AI — scraper, research agent and video renderer
+# StoryHunter Studio — v3
+A local-first web application for human editors and AI agents. Includes a responsive dark dashboard, source discovery, SQLite story library, background jobs, research and writing agents, editable scene scripts, approval gates and narrated MP4 exports.
 
-Runnable Python starter for internet story discovery, human-reviewed AI storytelling and narrated 9:16 video. See `SKILL.md` for the editorial skill and `references/` for role contracts. The demo story is original fiction.
-
-## Quickstart (macOS / Linux)
-Install Python 3.10+, FFmpeg, eSpeak and DejaVu Sans fonts (Ubuntu: `sudo apt-get install ffmpeg espeak fonts-dejavu-core`; macOS: `brew install ffmpeg espeak`, install DejaVu Sans separately). Windows: WSL Ubuntu. Font lookup depends on system font installation.
+## Run on macOS / Linux
+Install Python 3.10+, FFmpeg, eSpeak and DejaVu Sans fonts. macOS: `brew install python ffmpeg espeak` and install DejaVu Sans fonts. Ubuntu: `sudo apt-get install python3-venv ffmpeg espeak fonts-dejavu-core`. Windows: use WSL Ubuntu.
 
 ```sh
+git clone https://github.com/vilisipsum/StoryHunter-AI.git
+cd StoryHunter-AI
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+python app.py
+```
+Visit http://127.0.0.1:8000 and enter the access token printed in the terminal. No API key is needed for the seeded original-fiction demo or local renderer. Open Story studio, select The Library of Tomorrow, review its draft, approve and render. Follow Agent activity, then download the MP4.
+
+## Enable AI research and writing
+Before running the server, export your API key and optionally select a compatible Responses API model. API charges apply; never commit credentials.
+```sh
+export OPENAI_API_KEY='your-key'
+export OPENAI_MODEL='gpt-5-mini'
+python app.py
+```
+The AI uses web search for a research dossier and a second call to create structured scenes and publishing metadata. Outputs need human review. Discovery is live via Hacker News and optional worksafe 4chan catalog metadata with explicit terms confirmation. Reddit and other restricted sources are authorized JSON imports only.
+
+## Agent API
+All /api endpoints require Authorization: Bearer YOUR_LOCAL_TOKEN. Write requests use JSON. The same API backs the UI, so agents and people share one workspace.
+- GET /api/state — stories, settings, jobs.
+- POST /api/discover — {"source":"hn","limit":10}; 4chan: {"source":"chan","board":"sci","limit":10,"confirmed":true}.
+- POST /api/import — {"authorized":true,"leads":[{"title":"Lead","source":"Reddit import","url":"https://example.org/story","metrics":{"upvotes":100}}]}.
+- POST /api/stories/ID/research — {}.
+- POST /api/stories/ID/draft — {"seconds":60}.
+- PUT /api/stories/ID/draft — {"draft":{...},"revision":CURRENT_REVISION}.
+- POST /api/stories/ID/approve — {"confirmed":true,"revision":CURRENT_REVISION}. Human editorial action only.
+- POST /api/stories/ID/render — {}.
+- GET /api/stories/ID/video — download approved render.
+Jobs return job_id; poll /api/state. Editing or researching invalidates approval and previous video. Example client: `curl -H "Authorization: Bearer $STORYHUNTER_TOKEN" http://127.0.0.1:8000/api/state`.
+
+## Security / scope
+Single trusted local user or cooperating agent. Server binds to localhost; token protects API. Do not expose to the public internet without HTTPS, real user authentication, per-user permissions, quotas and storage isolation. Data lives in ignored instance/; no source bodies, user handles, or secrets committed. Do not collect or adapt material without permission. Anonymous stories are leads, not facts. The renderer uses original graphic scenes, captions and synthetic speech, not cinematic generated footage. No YouTube auto-upload. Engagement signal is a heuristic, not a virality probability.
+Background jobs run in one server process; interrupted jobs fail on restart. Output duration is approximate. Live source access and AI API compatibility depend on configuration and network connectivity.
+
+## Test
+```sh
 python -m unittest discover -s tests -v
-python scripts/render.py assets/demo-story.json --output output/story.mp4
 ```
-
-## Live discovery and research
-```sh
-mkdir -p output
-python scripts/collect.py --hn --limit 15 --output output/leads.json
-# Optional: only after reviewing 4chan API terms and permitted use:
-python scripts/collect.py --4chan sci his --confirm-4chan-terms --output output/chan.json
-# Authorized Reddit or other data: --import-json FILE (see references/discovery.md).
-# Set OPENAI_API_KEY locally (never commit it); optionally set OPENAI_MODEL.
-python scripts/agent.py output/leads.json --output output/research
-```
-The AI makes two sequential calls (research with bounded web search, then writing). Requires API credits and compatible model; live API and collection were not tested in the build environment. `rank.py` computes scores for editorially rated inputs; the research agent selects qualitatively rather than automatically applying numeric scores. Human review required. Copy approved narration and headlines into JSON following `assets/demo-story.json`; set `approved: true` only after checking facts, safety and rights. The renderer produces static graphic scenes with captions and synthetic speech, not cinematic AI footage. No automatic YouTube upload.
-
-## GitHub
-Create a private repository (recommended for working data), then push the entire folder including `.github/`. Manual workflow dispatch renders the demo. To enable daily Hacker News discovery at 00:30 UTC / 06:00 IST, set repo variable `ENABLE_LIVE_DISCOVERY=true` in a private repo. No Reddit or 4chan jobs scheduled. Artifacts retained for seven days. To run the paid AI research job manually, set the repository secret `OPENAI_API_KEY` and choose `research` in the workflow (private repo and live discovery variable required). The AI research job is not scheduled. Do not publish restricted or private data.
-
-```sh
-git init -b main
-git add .
-git commit -m "Initial StoryHunter AI"
-gh auth login
-gh repo create storyhunter-ai --private --source=. --remote=origin --push
-```
-In GitHub open Actions → StoryHunter → Run workflow → demo. Download `storyhunter-output` from the run summary. Schedule requires Actions enabled and workflow on default branch. GitHub CLI must be installed separately.
-
-## Rights and safety
-No unrestricted scraping, credential bypass, private data harvesting, automatic publication or copied Reddit narration. Check source terms, rights and deletion obligations. Anonymous reports are leads, not verified facts. Review outputs. The approval flag is an editorial convention, not a security boundary.

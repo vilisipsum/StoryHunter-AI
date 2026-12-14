@@ -1,0 +1,59 @@
+"""Original graphic scenes + local synthetic narration. No external footage."""
+import shutil,subprocess,tempfile,textwrap
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+def validate_scenes(doc):
+    if not isinstance(doc,dict) or doc.get('status') not in ('FICTION','VERIFIED','REPORTED'): raise ValueError('Choose FICTION, VERIFIED, or REPORTED')
+    if not isinstance(doc.get('title'),str) or not 1<=len(doc['title'].strip())<=160: raise ValueError('Title required (max 160 characters)')
+    scenes=doc.get('scenes')
+    if not isinstance(scenes,list) or not 1<=len(scenes)<=15: raise ValueError('Provide 1–15 scenes')
+    for s in scenes:
+        if not isinstance(s,dict): raise ValueError('Invalid scene')
+        for key,n in [('headline',80),('narration',250)]:
+            if not isinstance(s.get(key),str) or not 1<=len(s[key].strip())<=n: raise ValueError(key+' required; maximum '+str(n)+' characters')
+    return scenes
+
+def run(args):
+    subprocess.run([str(x) for x in args],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=180)
+
+def font(size,bold=False):
+    return ImageFont.truetype('DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf',size)
+
+def wrap(draw,txt,f,width):
+    lines=[]; line=''
+    for word in txt.split():
+        if draw.textlength(word,font=f)>width: raise ValueError('Caption contains an overly long word')
+        candidate=(line+' '+word).strip()
+        if line and draw.textlength(candidate,font=f)>width: lines.append(line); line=word
+        else: line=candidate
+    if line: lines.append(line)
+    return lines
+
+def render_video(doc,output):
+    scenes=validate_scenes(doc)
+    if not all(shutil.which(x) for x in ('ffmpeg','ffprobe','espeak')): raise ValueError('Install FFmpeg, ffprobe and eSpeak first')
+    with tempfile.TemporaryDirectory() as directory:
+        tmp=Path(directory); parts=[]
+        for i,s in enumerate(scenes):
+            im=Image.new('RGB',(720,1280)); d=ImageDraw.Draw(im)
+            for y in range(1280): d.line((0,y,720,y),fill=(10+y//110,17+y//95,28+y//55))
+            c=['#55e8c5','#f4bc74','#b5a0ff'][i%3]
+            d.text((42,50),'STORYHUNTER  /  '+doc['status'],font=font(24,True),fill=c)
+            d.text((42,104),f'CHAPTER {i+1:02d} / {len(scenes):02d}',font=font(21),fill='#9eafc2')
+            for r in (235,192,145,98): d.ellipse((360-r,420-r,360+r,420+r),outline='#28455d',width=3)
+            d.text((360,420),f'{i+1:02d}',anchor='mm',font=font(132,True),fill=c)
+            y=708
+            for line in wrap(d,s['headline'],font(48,True),636): d.text((42,y),line,font=font(48,True),fill='#f8fafc'); y+=56
+            y+=24
+            for line in wrap(d,s['narration'],font(28),636): d.text((42,y),line,font=font(28),fill='#cbd5e1'); y+=36
+            if y>1200: raise ValueError('Caption too long; shorten the scene')
+            d.rectangle((42,1232,678,1238),fill='#334155'); d.rectangle((42,1232,42+int(636*(i+1)/len(scenes)),1238),fill=c)
+            png=tmp/f'{i}.png'; wav=tmp/f'{i}.wav'; mp4=tmp/f'{i}.mp4'
+            im.save(png)
+            run(['espeak','-v','en-us','-s','155','-w',wav,s['narration']])
+            duration=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(wav)],timeout=30))+0.5
+            run(['ffmpeg','-y','-loop','1','-framerate','24','-i',png,'-i',wav,'-af','apad','-t',str(duration),'-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','1',mp4])
+            parts.append(mp4)
+        manifest=tmp/'concat.txt'; manifest.write_text(''.join("file '"+p.name+"'\n" for p in parts))
+        run(['ffmpeg','-y','-f','concat','-safe','1','-i',manifest,'-c','copy','-movflags','+faststart',output])

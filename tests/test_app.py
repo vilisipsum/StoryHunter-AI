@@ -1,0 +1,29 @@
+import os,tempfile,unittest
+tmp=tempfile.TemporaryDirectory()
+os.environ['STORYHUNTER_DATA']=tmp.name
+os.environ['STORYHUNTER_TOKEN']='test-token'
+from app import app
+from video import validate_scenes
+
+class StudioTests(unittest.TestCase):
+    def setUp(self):
+        self.c=app.test_client()
+        self.h={'Authorization':'Bearer test-token'}
+    def test_auth(self):
+        self.assertEqual(self.c.get('/api/state').status_code,401)
+        self.assertEqual(self.c.get('/api/state',headers=self.h).status_code,200)
+    def test_home(self):
+        self.assertIn(b'StoryHunter',self.c.get('/').data)
+    def test_import_requires_rights(self):
+        r=self.c.post('/api/import',json={'leads':[]},headers=self.h)
+        self.assertEqual(r.status_code,400)
+    def test_import_dedup(self):
+        d={'authorized':True,'leads':[{'title':'Test','source':'Authorized import','url':'https://example.org/test'}]}
+        self.assertEqual(self.c.post('/api/import',json=d,headers=self.h).json['added'],1)
+        self.assertEqual(self.c.post('/api/import',json=d,headers=self.h).json['added'],0)
+    def test_review_gate(self):
+        s=next(x for x in self.c.get('/api/state',headers=self.h).json['stories'] if x['id']=='demo')
+        self.assertEqual(self.c.post('/api/stories/demo/approve',json={'confirmed':False,'revision':s['revision']},headers=self.h).status_code,400)
+    def test_scene_validation(self):
+        with self.assertRaises(ValueError):validate_scenes({'status':'FICTION','title':'Test','scenes':[]})
+if __name__=='__main__':unittest.main()
