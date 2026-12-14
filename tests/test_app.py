@@ -2,7 +2,7 @@ import os,tempfile,unittest
 tmp=tempfile.TemporaryDirectory()
 os.environ['STORYHUNTER_DATA']=tmp.name
 os.environ['STORYHUNTER_TOKEN']='test-token'
-from app import app
+from app import app, AGENT_TOKEN
 from video import validate_scenes
 
 class StudioTests(unittest.TestCase):
@@ -24,6 +24,13 @@ class StudioTests(unittest.TestCase):
     def test_review_gate(self):
         s=next(x for x in self.c.get('/api/state',headers=self.h).json['stories'] if x['id']=='demo')
         self.assertEqual(self.c.post('/api/stories/demo/approve',json={'confirmed':False,'revision':s['revision']},headers=self.h).status_code,400)
+    def test_agent_cannot_approve(self):
+        r=self.c.post('/api/stories/demo/approve',json={'confirmed':True,'revision':0},headers={'Authorization':'Bearer '+AGENT_TOKEN})
+        self.assertEqual(r.status_code,403)
+    def test_json_object_required(self):
+        self.assertEqual(self.c.post('/api/import',json=[],headers=self.h).status_code,400)
+    def test_batch_confirmation(self):
+        self.assertEqual(self.c.post('/api/pipeline',json={'count':1},headers=self.h).status_code,400)
     def test_scene_validation(self):
         with self.assertRaises(ValueError):validate_scenes({'status':'FICTION','title':'Test','scenes':[]})
 if __name__=='__main__':unittest.main()

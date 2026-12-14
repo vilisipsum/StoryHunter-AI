@@ -1,4 +1,4 @@
-# StoryHunter Studio — v3
+# StoryHunter Studio — v4
 A local-first web application for human editors and AI agents. Includes a responsive dark dashboard, source discovery, SQLite story library, background jobs, research and writing agents, editable scene scripts, approval gates and narrated MP4 exports.
 
 ## Run on macOS / Linux
@@ -72,3 +72,21 @@ In Story studio, select a narrator, set 0.70–1.30x speed, enter preview text a
 - Kokoro Python code: https://github.com/hexgrad/kokoro. See upstream licenses for code and transitive dependencies.
 - eSpeak NG: https://github.com/espeak-ng/espeak-ng (GPL-3.0-or-later).
 Models and external executables are installed separately, not committed to this repository. Retain notices if redistributing dependencies or weights. Review source-story and platform rights separately from TTS licensing.
+
+
+## v4: Discovery intelligence and editorial autopilot
+- Existing URLs now refresh engagement metrics. Observations are retained (up to 100 per story), and two scans at least 60 seconds apart enable a raw interactions/hour delta. This is not a calibrated cross-platform viral score.
+- Discovery autopilot optionally scans Hacker News and selects 1–3 undrafted leads by engagement. It runs research, writing and independent critique. Each lead can cost up to three model calls; web-search fees may apply. It does not approve, render or publish automatically.
+- Select documentary, mystery, human drama, horror/suspense or science; English, Hindi or Hinglish; and 30/60/90/120/180-second target scripts. Actual duration depends on narration.
+- Manual research notes and editorial checks permit an offline editing workflow. AI critique is advisory, not verified fact-checking.
+- Approved new renders include a scene-level SRT based on measured encoded segment durations, an original first-scene cover, MP4, story metadata, research and critique in a ZIP. Older renders may lack sidecars. The current graphics renderer is still not a cinematic visual generation engine.
+- Editor and agent tokens are different. Only editor token can approve. Agents can prepare drafts and render already-approved drafts. Keep editor token out of automated clients. Existing single-user localhost trust model remains; do not expose publicly.
+
+### New API
+- POST /api/pipeline: {"count":1,"seconds":60,"style":"mystery","language":"en","scan":true,"confirmed":true}
+- POST /api/stories/ID/pipeline: {"seconds":60,"style":"documentary","language":"en","confirmed":true,"critique":true}
+- POST /api/stories/ID/critique: {}
+- PUT /api/stories/ID/research: {"research":"Your source notes","revision":CURRENT_REVISION}
+- GET /api/stories/ID/package: approved production ZIP.
+- /api/state returns settings.role (editor/agent), editorial checks and momentum where available.
+Set STORYHUNTER_AGENT_TOKEN if you need a stable agent credential. If unset, a separate random token is printed on start. Source observations and new columns migrate on startup; back up instance/ before upgrading.

@@ -8,8 +8,9 @@ def validate_scenes(doc):
     if not isinstance(doc,dict) or doc.get('status') not in ('FICTION','VERIFIED','REPORTED'): raise ValueError('Choose FICTION, VERIFIED, or REPORTED')
     if not isinstance(doc.get('title'),str) or not 1<=len(doc['title'].strip())<=160: raise ValueError('Title required (max 160 characters)')
     validate_voice(doc.get('voice',DEFAULT_VOICE),doc.get('speed',1.0))
+    if 'target_seconds' in doc and (type(doc['target_seconds'])!=int or doc['target_seconds'] not in (30,60,90,120,180)):raise ValueError('Invalid target duration')
     scenes=doc.get('scenes')
-    if not isinstance(scenes,list) or not 1<=len(scenes)<=15: raise ValueError('Provide 1–15 scenes')
+    if not isinstance(scenes,list) or not 1<=len(scenes)<=24: raise ValueError('Provide 1–24 scenes')
     for s in scenes:
         if not isinstance(s,dict): raise ValueError('Invalid scene')
         for key,n in [('headline',80),('narration',250)]:
@@ -32,11 +33,17 @@ def wrap(draw,txt,f,width):
     if line: lines.append(line)
     return lines
 
+def srt_time(seconds):
+    ms=round(seconds*1000)
+    h,ms=divmod(ms,3600000);m,ms=divmod(ms,60000);s,ms=divmod(ms,1000)
+    return f'{h:02d}:{m:02d}:{s:02d},{ms:03d}'
+
 def render_video(doc,output):
+    output=Path(output)
     scenes=validate_scenes(doc)
     if not all(shutil.which(x) for x in ('ffmpeg','ffprobe')): raise ValueError('Install FFmpeg and ffprobe first')
     with tempfile.TemporaryDirectory() as directory:
-        tmp=Path(directory); parts=[]
+        tmp=Path(directory); parts=[]; cues=[]; elapsed=0
         for i,s in enumerate(scenes):
             im=Image.new('RGB',(720,1280)); d=ImageDraw.Draw(im)
             for y in range(1280): d.line((0,y,720,y),fill=(10+y//110,17+y//95,28+y//55))
@@ -53,9 +60,14 @@ def render_video(doc,output):
             d.rectangle((42,1232,678,1238),fill='#334155'); d.rectangle((42,1232,42+int(636*(i+1)/len(scenes)),1238),fill=c)
             png=tmp/f'{i}.png'; wav=tmp/f'{i}.wav'; mp4=tmp/f'{i}.mp4'
             im.save(png)
+            if i==0:im.save(output.with_suffix('.png'))
             synthesize(s['narration'],wav,doc.get('voice',DEFAULT_VOICE),doc.get('speed',1.0))
             duration=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(wav)],timeout=30))+0.5
             run(['ffmpeg','-y','-loop','1','-framerate','24','-i',png,'-i',wav,'-af','apad','-t',str(duration),'-c:v','libx264','-threads','2','-preset','veryfast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','1',mp4])
+            actual=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(mp4)],timeout=30))
+            cues.append(f'{i+1}\n{srt_time(elapsed)} --> {srt_time(elapsed+actual)}\n{s["narration"]}\n')
+            elapsed+=actual
             parts.append(mp4)
         manifest=tmp/'concat.txt'; manifest.write_text(''.join("file '"+p.name+"'\n" for p in parts))
         run(['ffmpeg','-y','-f','concat','-safe','1','-i',manifest,'-c','copy','-movflags','+faststart',output])
+        output.with_suffix('.srt').write_text('\n'.join(cues),encoding='utf-8')
