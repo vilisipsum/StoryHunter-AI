@@ -54,13 +54,13 @@ The existing eSpeak engine is free and local. For natural neural narration, inst
 brew install espeak-ng
 # Ubuntu: sudo apt-get install espeak-ng
 source .venv/bin/activate
-pip install -r requirements-voices.txt
+bash scripts/setup_voices.sh
 python app.py
 ```
 
-Use Python 3.11 or 3.12 for broad dependency compatibility. The first Kokoro synthesis downloads model and voice assets from Hugging Face; storage, CPU and network resources are your own. No paid TTS API or API key. Once assets and language dependencies are cached, synthesis runs locally. If English phonemization requests a spaCy model, follow the Kokoro installation instructions. Neural voice package availability is not proof that model assets are cached or that phonemization works on a given machine.
+Use Python 3.11 or 3.12 for broad dependency compatibility. The first Kokoro synthesis downloads model and voice assets from Hugging Face; storage, CPU and network resources are your own. No paid TTS API or API key. Once assets and language dependencies are cached, synthesis runs locally. The setup command installs the English pronunciation model and verifies real narration before you launch the app. Rerun it in the same virtual environment if the model setup is incomplete. Neural voice package availability is not proof that model assets are cached or that phonemization works on a given machine.
 
-In Story studio, select a narrator, set 0.70–1.30x speed, enter preview text and generate a WAV preview. Save the draft, review and approve it, then render a video using the saved voice and speed. Existing drafts use eSpeak US until changed. No silent voice substitution on failures. Hindi voices can synthesize Devanagari text; the current graphic renderer has not been validated for Devanagari captions or Hinglish pronunciation. Use English captions for now.
+In Story studio, select a narrator, set 0.70–1.30x speed, enter preview text and generate a WAV preview. Save the draft, review and approve it, then render a video using the saved voice and speed. With Kokoro installed, new drafts without a selected voice default to Adam. Saved narrator choices and approved legacy drafts keep their original voice. Without Kokoro, new drafts default to eSpeak US. If a selected neural voice fails, the app never silently substitutes a basic voice. Hindi voices can synthesize Devanagari text; the current graphic renderer has not been validated for Devanagari captions or Hinglish pronunciation. Use English captions for now.
 
 ### Agent voice API
 - GET /api/voices — voice IDs, engines, language and local package availability.

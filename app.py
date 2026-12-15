@@ -6,7 +6,7 @@ from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 from flask import Flask, request, jsonify, render_template, send_file, abort
 from video import render_video, validate_scenes
-from voices import catalogue, validate_voice, synthesize, DEFAULT_VOICE
+from voices import catalogue, validate_voice, synthesize, BASIC_VOICE, DEFAULT_VOICE
 import io, tempfile, zipfile
 from flask import g
 from editorial import preferences, STYLES, LANGUAGES, engagement, momentum, local_review
@@ -45,6 +45,12 @@ def init_db():
         columns={r['name'] for r in c.execute('PRAGMA table_info(stories)')}
         if 'review' not in columns:c.execute("ALTER TABLE stories ADD COLUMN review TEXT NOT NULL DEFAULT ''")
         c.execute("UPDATE jobs SET status='failed',detail='Interrupted by restart' WHERE status IN ('queued','running')")
+        # Keep legacy approvals tied to their original implicit eSpeak narrator.
+        for row in c.execute("SELECT id,draft FROM stories WHERE approved=1 AND draft!=''").fetchall():
+            draft=json.loads(row['draft'])
+            if 'voice' not in draft:
+                draft['voice']=BASIC_VOICE
+                c.execute('UPDATE stories SET draft=? WHERE id=?',(json.dumps(draft),row['id']))
         c.execute("INSERT OR IGNORE INTO stories(id,title,source,url,status,metrics,research,draft,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)",('demo',DEMO['title'],DEMO['source'],'','FICTION','{}',DEMO['research'],json.dumps(DEMO['draft']),time.time(),time.time()))
 
 init_db()
@@ -166,6 +172,7 @@ def write_draft(sid,options):
     for key in ('voice','speed'):
         if s['draft'] and key in s['draft']:d[key]=s['draft'][key]
     if s['source']=='Original fiction': d['status']='FICTION'
+    d.setdefault('voice',DEFAULT_VOICE)
     validate_scenes(d)
     with conn() as c:
         if not c.execute("UPDATE stories SET draft=?,review='',approved=0,video='',updated=?,revision=revision+1 WHERE id=? AND revision=?",(json.dumps(d),time.time(),sid,s['revision'])).rowcount: raise ValueError('Story changed; rerun drafting')
@@ -354,7 +361,7 @@ def state():
             rows=c.execute('SELECT observed,metrics FROM observations WHERE story_id=? ORDER BY observed DESC LIMIT 2',(s['id'],)).fetchall()
             s['momentum']=momentum(json.loads(rows[0]['metrics']),json.loads(rows[1]['metrics']),rows[0]['observed']-rows[1]['observed']) if len(rows)==2 else None
         jobs=[dict(r) for r in c.execute('SELECT * FROM jobs ORDER BY created DESC LIMIT 60')]
-    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe')),'voices':catalogue(),'role':g.role,'cinema':cinema_settings()})
+    return jsonify(stories=stories,jobs=jobs,settings={'ai':bool(os.getenv('OPENAI_API_KEY')),'model':os.getenv('OPENAI_MODEL','gpt-5-mini'),'renderer':all(shutil.which(x) for x in ('ffmpeg','ffprobe')),'voices':catalogue(),'default_voice':DEFAULT_VOICE,'role':g.role,'cinema':cinema_settings()})
 
 @app.get('/api/voices')
 def voice_list(): return jsonify(voices=catalogue())
@@ -439,6 +446,7 @@ def manual_research(sid):
 def save(sid):
     s=get_story(sid); d=request.get_json()
     draft=d.get('draft')
+    if isinstance(draft,dict):draft.setdefault('voice',(s['draft'] or {}).get('voice',DEFAULT_VOICE))
     validate_scenes(draft)
     if s['source']=='Original fiction' and draft['status']!='FICTION': raise ValueError('Original fiction must remain labelled FICTION')
     with conn() as c:
@@ -449,9 +457,11 @@ def save(sid):
 def approve(sid):
     s=get_story(sid); d=request.get_json()
     if d.get('confirmed') is not True or d.get('revision')!=s['revision'] or not s['draft']: raise ValueError('Current draft and explicit human review required')
-    validate_scenes(s['draft'])
+    draft=s['draft']
+    draft.setdefault('voice',DEFAULT_VOICE)
+    validate_scenes(draft)
     with conn() as c:
-        if not c.execute('UPDATE stories SET approved=1,updated=? WHERE id=? AND revision=?',(time.time(),sid,s['revision'])).rowcount: return jsonify(error='Draft changed'),409
+        if not c.execute('UPDATE stories SET approved=1,draft=?,updated=? WHERE id=? AND revision=?',(json.dumps(draft),time.time(),sid,s['revision'])).rowcount: return jsonify(error='Draft changed'),409
     return jsonify(approved=True)
 
 @app.post('/api/stories/<sid>/render')

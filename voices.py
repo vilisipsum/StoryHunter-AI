@@ -7,7 +7,13 @@ import threading
 import wave
 from pathlib import Path
 
-DEFAULT_VOICE = 'espeak:en-us'
+BASIC_VOICE = 'espeak:en-us'
+NEURAL_VOICE = 'kokoro:am_adam'
+
+def preferred_voice(neural_installed):
+    return NEURAL_VOICE if neural_installed else BASIC_VOICE
+
+DEFAULT_VOICE = preferred_voice(importlib.util.find_spec('kokoro') is not None)
 VOICES = {
     'espeak:en-us': ('eSpeak US', 'English (US)', 'espeak', 'en-us'),
     'espeak:en-gb': ('eSpeak UK', 'English (UK)', 'espeak', 'en-gb'),
@@ -59,10 +65,13 @@ def synthesize(text,output,voice=DEFAULT_VOICE,speed=1.0):
         subprocess.run([cmd,'-v',model,'-s',str(round(155*speed)),'-w',str(output),'--stdin'],
                        input=text.encode('utf-8'),check=True,capture_output=True,timeout=60)
     else:
-        # Lazy import: standard demo does not require Torch or model downloads.
+        # Check before importing Kokoro: its English pipeline otherwise tries an
+        # interactive spaCy install from inside the web request or render job.
+        lang=model[0]
+        if lang in ('a','b') and importlib.util.find_spec('en_core_web_sm') is None:
+            raise ValueError('Set up Kokoro English narration first: bash scripts/setup_voices.sh')
         import numpy as np
         from kokoro import KPipeline
-        lang=model[0]
         with _LOCK:
             if lang not in _PIPELINES:
                 _PIPELINES[lang]=KPipeline(lang_code=lang,repo_id='hexgrad/Kokoro-82M',device='cpu')

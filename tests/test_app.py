@@ -2,7 +2,8 @@ import os,tempfile,unittest
 tmp=tempfile.TemporaryDirectory()
 os.environ['STORYHUNTER_DATA']=tmp.name
 os.environ['STORYHUNTER_TOKEN']='test-token'
-from app import app, AGENT_TOKEN
+from app import app, AGENT_TOKEN, DEFAULT_VOICE, conn, init_db
+import json
 from video import validate_scenes
 
 class StudioTests(unittest.TestCase):
@@ -12,6 +13,22 @@ class StudioTests(unittest.TestCase):
     def test_auth(self):
         self.assertEqual(self.c.get('/api/state').status_code,401)
         self.assertEqual(self.c.get('/api/state',headers=self.h).status_code,200)
+    def test_state_exposes_default_narrator(self):
+        state=self.c.get('/api/state',headers=self.h).json
+        self.assertEqual(state['settings']['default_voice'],DEFAULT_VOICE)
+    def test_legacy_approval_keeps_basic_voice(self):
+        legacy={'title':'Legacy','status':'FICTION','scenes':[{'headline':'First','narration':'Once upon a time.'}]}
+        with conn() as c:
+            c.execute("INSERT INTO stories(id,title,source,url,status,metrics,draft,approved,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ('voice-legacy','Legacy','Original fiction','','FICTION','{}',json.dumps(legacy),1,0,0))
+        try:
+            init_db()
+            s=next(x for x in self.c.get('/api/state',headers=self.h).json['stories'] if x['id']=='voice-legacy')
+            self.assertTrue(s['approved'])
+            self.assertEqual(s['draft']['voice'],'espeak:en-us')
+        finally:
+            with conn() as c:
+                c.execute('DELETE FROM stories WHERE id=?',('voice-legacy',))
     def test_home(self):
         self.assertIn(b'StoryHunter',self.c.get('/').data)
     def test_import_requires_rights(self):
