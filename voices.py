@@ -1,6 +1,7 @@
 """Local TTS with an explicit voice catalogue; no paid network TTS."""
 import importlib.util
 import math
+import re
 import shutil
 import subprocess
 import threading
@@ -9,6 +10,8 @@ from pathlib import Path
 
 BASIC_VOICE = 'espeak:en-us'
 NEURAL_VOICE = 'kokoro:am_adam'
+HINDI_BASIC_VOICE = 'espeak:hi'
+HINDI_NEURAL_VOICE = 'kokoro:hf_alpha'
 
 def preferred_voice(neural_installed):
     return NEURAL_VOICE if neural_installed else BASIC_VOICE
@@ -40,6 +43,32 @@ def installed(engine):
         return bool(shutil.which('espeak') or shutil.which('espeak-ng'))
     return importlib.util.find_spec('kokoro') is not None
 
+def default_voice_for(language):
+    if language in ('hi','hinglish'):
+        return HINDI_NEURAL_VOICE if installed('kokoro') else HINDI_BASIC_VOICE
+    return DEFAULT_VOICE
+
+
+def _chunk_hindi(text, limit=160):
+    # Kokoro's non-English phonemizer does not chunk automatically.
+    chunks=[]
+    for sentence in re.split(r'\n+|(?<=[.!?।॥])\s+',text.strip()):
+        words=sentence.split()
+        line=''
+        for word in words:
+            candidate=f'{line} {word}' if line else word
+            if len(word)>limit:
+                raise ValueError('Hindi narration has a word that is too long; add spaces or punctuation')
+            if len(candidate)>limit:
+                chunks.append(line)
+                line=word
+            else:
+                line=candidate
+        if line:
+            chunks.append(line)
+    return '\n'.join(chunks)
+
+
 def catalogue():
     return [{'id':k,'name':v[0],'language':v[1],'engine':v[2],
              'installed':installed(v[2]),'cost':'local / no per-character fee'}
@@ -70,6 +99,8 @@ def synthesize(text,output,voice=DEFAULT_VOICE,speed=1.0):
         lang=model[0]
         if lang in ('a','b') and importlib.util.find_spec('en_core_web_sm') is None:
             raise ValueError('Set up Kokoro English narration first: bash scripts/setup_voices.sh')
+        if lang=='h':
+            text=_chunk_hindi(text)
         import numpy as np
         from kokoro import KPipeline
         with _LOCK:

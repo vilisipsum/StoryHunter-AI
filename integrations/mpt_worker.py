@@ -1,43 +1,58 @@
-"""Trusted local worker; run in the isolated upstream environment."""
-import json,os,sys,uuid,shutil
+"""Trusted local stock worker; run in the isolated MoneyPrinterTurbo environment."""
+import json
+import os
 from pathlib import Path
+import sys
+
+from stock_timeline import FPS, StockCoverageError, render_stock_timeline
+
 
 def main():
-    engine,manifest,output=map(lambda s:Path(s).resolve(),sys.argv[1:4])
-    job=json.loads(manifest.read_text(encoding='utf-8'))
-    sys.path.insert(0,str(engine))
+    engine, manifest, output = (Path(value).resolve() for value in sys.argv[1:4])
+    job = json.loads(manifest.read_text(encoding="utf-8"))
+    if type(job.get("fps")) is not int or job["fps"] != FPS:
+        raise ValueError("Unsupported stock timeline frame rate.")
+    source = job["source"]
+    if source not in ("pexels", "pixabay"):
+        raise ValueError("Unsupported media provider.")
+    key = os.environ.get("STORYHUNTER_" + source.upper() + "_KEY", "").strip()
+    if not key:
+        raise ValueError("Configure stock provider API key.")
+
+    sys.path.insert(0, str(engine))
     os.chdir(engine)
     from app.config import config
-    config.app.update({'upload_post_enabled':False,'upload_post_auto_upload':False,
-                       'upload_post_api_key':'','subtitle_provider':''})
-    source=job['source']
-    if source not in ('pexels','pixabay'):raise ValueError('Unsupported media provider')
-    key=os.environ.get('STORYHUNTER_'+source.upper()+'_KEY','').strip()
-    if not key:raise ValueError('Configure stock provider API key')
-    config.app[source+'_api_keys']=[key]
-    from app.models.schema import VideoParams,VideoAspect,VideoConcatMode
-    from app.services import task
-    from app.utils import utils
-    task_id=str(uuid.uuid4())
-    task_dir=Path(utils.task_dir(task_id))
-    task_dir.mkdir(parents=True,exist_ok=True)
-    audio=task_dir/'storyhunter.wav'
-    shutil.copyfile(job['audio'],audio)
-    params=VideoParams(video_subject=job['title'],video_script=job['script'],
-        video_terms=job['terms'],video_source=source,video_aspect=VideoAspect.portrait,
-        video_count=1,video_concat_mode=VideoConcatMode.sequential,
-        match_materials_to_script=True,video_clip_duration=5,
-        custom_audio_file=str(audio),voice_volume=1.0,bgm_type='',bgm_volume=0.0,
-        subtitle_enabled=False,n_threads=2)
-    result=task.start(task_id,params,stop_at='video')
-    if not isinstance(result,dict) or not result.get('videos'):raise RuntimeError('No completed video')
-    if result.get('cross_post_state'):raise RuntimeError('Unexpected publication state')
-    rendered=Path(result['videos'][0]).resolve()
-    if not rendered.is_relative_to(task_dir.resolve()) or not rendered.is_file():raise RuntimeError('Unexpected output path')
-    shutil.copyfile(rendered,output)
-    output.with_suffix('.materials.json').write_text(json.dumps({
-        'provider':source,'task_id':task_id,'search_terms':job['terms'],
-        'note':'Stock footage is illustrative, not evidence. Check upstream material records and applicable licenses.'
-    },ensure_ascii=False,indent=2),encoding='utf-8')
+    config.app[source + "_api_keys"] = [key]
+    from app.models.schema import VideoAspect
+    from app.providers.material.pexels import search_videos_pexels
+    from app.providers.material.pixabay import search_videos_pixabay
+    from app.services.material import save_video
 
-if __name__=='__main__':main()
+    provider_search = {"pexels": search_videos_pexels, "pixabay": search_videos_pixabay}[source]
+    search_cache = {}
+
+    def search(term, seconds):
+        query = (term, seconds)
+        if query not in search_cache:
+            search_cache[query] = provider_search(term, seconds, VideoAspect.portrait)
+        return search_cache[query]
+
+    def fetch(asset, cache):
+        return save_video(asset.url, save_dir=str(cache))
+
+    try:
+        render_stock_timeline(job["scenes"], source, output, search, fetch)
+    except StockCoverageError as exc:
+        # This string and these fields contain only trusted constant text and numbers.
+        output.with_suffix(".error.json").write_text(json.dumps({
+            "code": "stock_coverage", "scene": exc.scene,
+            "duration_seconds": exc.duration_seconds, "message": str(exc),
+        }), encoding="utf-8")
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except StockCoverageError:
+        raise SystemExit(2) from None
